@@ -51,6 +51,9 @@ Options:
    --cyl_aspect_ratio=<f>   Sets the aspect ratio of the cylinder, i.e. Length/Diameter [default: 10]
    --Z=<solar>          Metallicity of the cloud in Solar units (just for params file) [default: 1.0]
    --ISRF=<solar>       Interstellar radiation background of the cloud in Solar neighborhood units (just for params file) [default: 1.0]
+   --stir               Also write params for a STARFORGE_GMC_TURBINIT stirring stage (_turbsphere_init, 10 snapshots per crossing time) and two star-forming restarts from its end: _turbsphere_nodriving and _turbsphere_driving
+   --stir_vturb_scale=<f>  Stirring target v_rms inside 2R, in units of the cloud's v_rms(alpha_turb) [default: 0.75]
+   --stir_tcross=<f>    Stirring duration in crossing times 2R/v_rms [default: 5]
 """
 
 from docopt import docopt
