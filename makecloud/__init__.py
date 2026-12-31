@@ -1,6 +1,7 @@
 __all__ = ["MakeCloud", "TurbField", "get_glass_coords"]
 
 import os
+import re
 import numpy as np
 from scipy import fftpack, interpolate
 from scipy.spatial.distance import cdist
@@ -149,6 +150,9 @@ def MakeCloud(
     cyl_aspect_ratio=10.0,
     Z=1.0,
     ISRF=1.0,
+    stir=False,
+    stir_vturb_scale=0.75,
+    stir_tcross=5.0,
 ):
     """Generate a molecular cloud initial conditions file for GIZMO/GADGET.
 
@@ -346,19 +350,78 @@ def MakeCloud(
         "ZINIT": metallicity,
         "ISRF": ISRF,
         "TURB_SEED": str(seed),   # a string: numbers are written as %.2e, which atoi would truncate
+        "TURB_VRMS_RADIUS": "%.6g" % (2 * R),   # regulate v_rms within 2R
+        "TURB_DT_UPDATE": tff / nsnap,
     }
 
+    def _write_params(path, reps, driving=True):
+        text = _read_params_template()
+        if not driving:  # drop the whole TurbDrive_* section
+            text = re.sub(r"\n+%-+\n%-+ Driven Turbulence.*?\nTurbDrive_PID_Td[^\n]*\n+", "\n\n\n", text, flags=re.DOTALL)
+            assert "TurbDrive_" not in text, "params template: TurbDrive_ section not where expected"
+        for k, r in reps.items():
+            text = text.replace(k, (r if isinstance(r, str) else "{:.2e}".format(r)))
+        open(path, "w").write(text)
+
+    if stir and not makebox:
+        # Stirring stage for a GIZMO binary built with STARFORGE_GMC_TURBINIT=<alpha_turb>,
+        # TURB_DRIVING_UPDATE_FORCE_ON_TURBUPDATE and TURB_DRIVING_TARGET_VRMS: self-gravity off,
+        # analytic confining potential, driving regulated to v_stir inside 2R on the Lane et al. (2022)
+        # band R/4 - R (_turbsphere_init). Two star-forming stages restart (flag 2) from its last snapshot:
+        # _turbsphere_nodriving and _turbsphere_driving (for a TURB_DRIVING build without TURBINIT).
+        # The main params file stays the unstirred sphere. The potential assumes R = 0.1 BoxSize and a
+        # cloud mass fraction of 0.808 (uniform sphere, density contrast 1000).
+        f_cloud = 1 / (1 + ((boxsize / R) ** 3 * 3 / (4 * np.pi) - 1) / density_contrast) if diffuse_gas else 1.0
+        if abs(boxsize / R - 10) > 1e-6 or density_exponent != 0 or abs(f_cloud - 0.808) > 0.005:
+            print(
+                "WARNING: STARFORGE_GMC_TURBINIT assumes R = 0.1 BoxSize, a uniform sphere and cloud mass fraction 0.808;"
+                " this cloud has R/BoxSize = %g, density_exponent = %g, mass fraction %.3f"
+                % (R / boxsize, density_exponent, f_cloud)
+            )
+        v_stir = float(stir_vturb_scale) * vrms
+        tcross_stir = 2 * R / v_stir
+        n_stir = round(float(stir_tcross) * 10)  # 10 snapshots per crossing time
+        dt_stir = float("%.6g" % (tcross_stir / 10))
+        t_stir = n_stir * dt_stir  # an exact multiple of the written snapshot interval
+        replacements_stir = replacements.copy()
+        replacements_stir.update(
+            {
+                "OUTFOLDER": "output_turbsphere_init",
+                "DTSNAP": "%.6g" % dt_stir,
+                "MAXTIMESTEP": "%.6g" % dt_stir,
+                "TMAX": "%.6g" % t_stir,
+                "TURB_SIGMA": "%.6g" % v_stir,
+                "TURB_MINLAMBDA": "%.6g" % (R / 4),
+                "TURB_MAXLAMBDA": "%.6g" % R,
+                "TURB_COHERENCE_TIME": "%.6g" % (R / v_stir),
+                "TURB_DT_UPDATE": "%.6g" % dt_stir,
+            }
+        )
+        _write_params("params_" + filename.replace(".hdf5", "") + "_turbsphere_init.txt", replacements_stir)
+        # star formation starts at t_stir (flag 2 takes the time from the snapshot), so TimeMax shifts too;
+        # the continued driving keeps the stirring stage's driving parameters
+        replacements_sf = replacements.copy()
+        replacements_sf.update({k: replacements_stir[k] for k in replacements_stir if k.startswith("TURB_")})
+        replacements_sf["NAME"] = "output_turbsphere_init/snapshot_%03d" % n_stir
+        replacements_sf["TMAX"] = "%.6g" % (t_stir + tff * tmax)
+        for stage, driving in (("turbsphere_nodriving", False), ("turbsphere_driving", True)):
+            replacements_sf["OUTFOLDER"] = "output_" + stage
+            _write_params("params_%s_%s.txt" % (filename.replace(".hdf5", ""), stage), replacements_sf, driving=driving)
+        print(
+            "Stirring params: v_rms target %g (%g x v_rms(alpha)) inside 2R, t_cross %g, TimeMax %g -> snapshot_%03d;"
+            " _turbsphere_nodriving and _turbsphere_driving params restart from it with flag 2"
+            % (v_stir, float(stir_vturb_scale), tcross_stir, t_stir, n_stir)
+        )
+
     if not makebox:
-        paramsfile = _read_params_template()
-        for k, r in replacements.items():
-            paramsfile = paramsfile.replace(k, (r if isinstance(r, str) else "{:.2e}".format(r)))
-        open("params_" + filename.replace(".hdf5", "") + ".txt", "w").write(paramsfile)
+        _write_params("params_" + filename.replace(".hdf5", "") + ".txt", replacements, driving=False)
 
     if makebox:
         box_side = float(Lbox) if Lbox is not None else 2 * R
         replacements_box = replacements.copy()
         replacements_box["NAME"] = filename.replace(".hdf5", "_BOX")
         replacements_box["BOXSIZE"] = box_side
+        replacements_box["TURB_VRMS_RADIUS"] = "0"   # all the gas
         replacements_box["TURB_MINLAMBDA"] = int(100 * box_side / 2) / 100
         replacements_box["TURB_MAXLAMBDA"] = int(100 * box_side * 2) / 100
         paramsfile_box = _read_params_template()
@@ -377,6 +440,7 @@ def MakeCloud(
         replacements_cyl = replacements.copy()
         replacements_cyl["NAME"] = filename.replace(".hdf5", "_CYL")
         replacements_cyl["BOXSIZE"] = boxsize_cyl
+        replacements_cyl["TURB_VRMS_RADIUS"] = "0"   # all the gas
         replacements_cyl["TURB_MINLAMBDA"] = int(100 * R_cyl) / 100
         replacements_cyl["TURB_MAXLAMBDA"] = int(100 * R_cyl * 4) / 100
         replacements_cyl["TURB_SIGMA"] = vrms_cyl

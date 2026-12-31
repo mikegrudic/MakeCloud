@@ -198,8 +198,9 @@ TurbDrive_SolenoidalFraction        1
 TurbDrive_CoherenceTime             TURB_COHERENCE_TIME
 TurbDrive_DrivingSpectrum           1
 TurbDrive_RandomNumberSeed          TURB_SEED   % follows --turb_seed, so each realization is driven independently
-TurbDrive_TimeBetweenTurbUpdates    DTSNAP
-%--- regulated driving to a target v_rms (TURB_DRIVING_TARGET_VRMS_REGION); gains in units of TurbDrive_MaxWavelength/TurbDrive_ApproxRMSVturb
+TurbDrive_TimeBetweenTurbUpdates    TURB_DT_UPDATE
+%--- regulated driving to a target v_rms (TURB_DRIVING_TARGET_VRMS); gains in units of TurbDrive_MaxWavelength/TurbDrive_ApproxRMSVturb
+TurbDrive_TargetVrmsRadius          TURB_VRMS_RADIUS   % v_rms is held within this radius of the box centre (code units; 0 = all gas)
 TurbDrive_PID_Kp                    1.     % proportional gain (the code default 2 overshoots and alternates update to update)
 TurbDrive_PID_Ti                    0.25   % integral time; <=0 disables the integral term
 TurbDrive_PID_Td                    0.     % derivative time; 0 = no derivative term
